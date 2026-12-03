@@ -33,6 +33,9 @@ typedef struct {
 typedef struct { double mean, sd; int32_t min, max; } stats_t;
 // One atomic NVS blob; version changes invalidate incompatible calibrations.
 typedef struct { uint32_t version, channels; double scale[4]; } saved_t;
+// The last good tare, so a restart doesn't blank the weight. Re-tare after moving or rewiring.
+typedef struct { uint32_t version, valid; double zero[4], noise[4]; } saved_tare_t;
+static saved_tare_t saved_tare;
 static channel_t channels[CHANNELS];
 static sensor_bus_t bus;
 static SemaphoreHandle_t lock;
@@ -45,6 +48,32 @@ static bool usable(const channel_t *c)
 {
     return c->online && c->last_us && now() - c->last_us < FRESH_US &&
         !sensor_clipped(c->raw);
+}
+static void apply_saved_tare(channel_t *c, int i)
+{
+    if (!(saved_tare.valid & (1u << i))) return;
+    c->zero = saved_tare.zero[i];
+    c->tare_noise = saved_tare.noise[i];
+    c->tared = true;
+}
+static void save_tare(void)
+{
+    saved_tare.version = 1;
+    saved_tare.valid = 0;
+    for (int i = 0; i < CHANNELS; ++i) {
+        if (!channels[i].tared) continue;
+        saved_tare.zero[i] = channels[i].zero;
+        saved_tare.noise[i] = channels[i].tare_noise;
+        saved_tare.valid |= 1u << i;
+    }
+    nvs_handle_t h;
+    esp_err_t e = storage_ok ? nvs_open("loadcells", NVS_READWRITE, &h) : ESP_ERR_NVS_NOT_INITIALIZED;
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, "tare", &saved_tare, sizeof(saved_tare));
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    printf("Tare saved: %s\n", esp_err_to_name(e));
 }
 static void diagnose_bus(void)
 {
@@ -91,6 +120,7 @@ static void scan(void)
         c->last_us = 0;
         c->fault = e == ESP_OK ? sensor_init(&bus, i) : e;
         c->online = c->fault == ESP_OK;
+        if (c->online) apply_saved_tare(c, i);
         printf("ch%d: %s (%s)\n", i, c->online ? "ADC initialized" : "OFFLINE",
                esp_err_to_name(c->fault));
     }
@@ -102,7 +132,7 @@ static void scan(void)
 }
 #define RETRY_US 5000000LL
 // An ADC that powers up after the Feather, or loses power for a moment, comes back by itself.
-// Only that channel is retried, so the others keep their tare. It needs a fresh tare afterwards.
+// Only that channel is retried, so the others keep their tare. It gets the saved tare back, if any.
 static void retry_offline(void)
 {
     static int64_t last;
@@ -117,7 +147,8 @@ static void retry_offline(void)
             c->tared = false;
             c->last_us = 0;
             c->fault = ESP_OK;
-            printf("ch%d: ADC back online; tare it again\n", i);
+            apply_saved_tare(c, i);
+            printf("ch%d: ADC back online%s\n", i, c->tared ? ", using the saved tare" : "; tare it again");
         }
     }
     (void)sensor_select(&bus, -1);
@@ -278,6 +309,7 @@ static int command(int argc, char **argv)
                     printf("ch%d tared zero=%.1f sd=%.1f counts\n", i, s.mean, s.sd);
                 } else { printf("ch%d tare failed: %s\n", i, esp_err_to_name(e)); result = 1; }
             }
+            save_tare();
         }
     } else if (!strcmp(cmd, "cal") && argc == 4) {
         int ch;
@@ -332,7 +364,17 @@ static void load_saved(void)
     if (e != ESP_OK || size != sizeof(saved) || saved.version != 1 || saved.channels != CHANNELS) return;
     for (int i = 0; i < CHANNELS; ++i)
         if (isfinite(saved.scale[i]) && fabs(saved.scale[i]) >= 1e-9) channels[i].scale = saved.scale[i];
-    puts("Saved scales loaded. Tare is required after every boot or scan.");
+    puts("Saved scales loaded.");
+    if (nvs_open("loadcells", NVS_READONLY, &h) != ESP_OK) return;
+    saved_tare_t t;
+    size = sizeof(t);
+    e = nvs_get_blob(h, "tare", &t, &size);
+    nvs_close(h);
+    if (e != ESP_OK || size != sizeof(t) || t.version != 1) return;
+    for (int i = 0; i < CHANNELS; ++i)
+        if (!isfinite(t.zero[i]) || !isfinite(t.noise[i])) t.valid &= ~(1u << i);
+    saved_tare = t;
+    puts("Saved tare loaded. Run load tare all on the empty bed after moving or rewiring it.");
 }
 void app_main(void)
 {
