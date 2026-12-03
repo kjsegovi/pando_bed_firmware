@@ -1,0 +1,23 @@
+menu "Pando load sensors"
+config PANDO_SDA
+    int "SDA GPIO"
+    range 0 48
+    default 3
+config PANDO_SCL
+    int "SCL GPIO"
+    range 0 48
+    default 4
+config PANDO_POWER
+    int "I2C power enable GPIO (-1 to disable)"
+    range -1 48
+    default 7
+config PANDO_MUX_ADDRESS
+    hex "TCA9548A address"
+    range 0x70 0x77
+    default 0x70
+config PANDO_CHANNELS
+    int "Number of sensors on consecutive mux channels starting at 0"
+    range 1 4
+    default 4
+endmenu
+ 

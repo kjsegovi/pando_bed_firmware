@@ -4,6 +4,9 @@
     "clangd.arguments": [
       "--background-index",
       "--query-driver=**",
-      "--compile-commands-dir=/Users/kjsegovi/Projects/pando_bed_firmware/build"
-    ]
+      "--compile-commands-dir=/Users/kjsegovi/Projects/PandoHealth/qqpando_bed_firmware/build"
+    ],
+    "idf.flashType": "UART",
+    "idf.port": "/dev/tty.usbmodem1101",
+    "idf.buildPath": "${workspaceFolder}/build-load",
 }
