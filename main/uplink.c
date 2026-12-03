@@ -38,7 +38,9 @@ static int post(const config_t *c, const reading_t *r)
     if (len < 0) return -ESP_ERR_INVALID_SIZE;
     snprintf(endpoint, sizeof(endpoint), "%s/v1/readings", c->url);
     esp_http_client_config_t cfg = {.url = endpoint, .method = HTTP_METHOD_POST, .timeout_ms = 8000,
-        .disable_auto_redirect = true};
+        .disable_auto_redirect = true,
+        // Without this a 401 comes back as ESP_ERR_NOT_SUPPORTED and a wrong key looks like a network error.
+        .max_authorization_retries = -1};
     if (!strncmp(c->url, "https://", 8)) cfg.crt_bundle_attach = esp_crt_bundle_attach;
     esp_http_client_handle_t h = esp_http_client_init(&cfg);
     if (!h) return -ESP_ERR_NO_MEM;
@@ -46,7 +48,9 @@ static int post(const config_t *c, const reading_t *r)
     esp_http_client_set_header(h, "X-Device-Key", c->secret);
     esp_http_client_set_post_field(h, body, len);
     esp_err_t e = esp_http_client_perform(h);
-    int status = e == ESP_OK ? esp_http_client_get_status_code(h) : -e;
+    // A refused key can end perform() with ESP_FAIL (-1) while the status code is set, so prefer the code.
+    int code = esp_http_client_get_status_code(h);
+    int status = code >= 100 ? code : e > 0 ? -e : -ESP_ERR_INVALID_RESPONSE;
     esp_http_client_cleanup(h);
     return status;
 }
